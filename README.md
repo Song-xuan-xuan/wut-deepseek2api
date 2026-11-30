@@ -361,12 +361,13 @@ docker compose up -d                      # 会新建一个干净的库
 
 ## 模型能力速查
 
-学校三个模型的真实表现（**2026-10-26 实测，真实打到上游，不是抄官方参数**）：
+学校四个模型的真实表现（**实测，真实打到上游，不是抄官方参数**；v4.1-flash 于 2026-11-30 复测）：
 
 | 模型 | 对话 | 流式 | 首字 TTFT | 生成速度 | 工具调用 | 上下文 | 图片 | 并发 | 定位 |
 |---|---|---|---|---|---|---|---|---|---|
-| **`deepseek-v4-flash`** | ✅ | ✅ | **≈ 2.5 s** | **≈ 27 tok/s** | ✅ | **≥ 745,080 tokens** | ❌ | 1/2/4/6 全部零失败 | **主力** |
-| `deepseek-v3` | ✅ | ✅ | ≈ 7.4 s（慢 3 倍） | ≈ 15 tok/s | ⚠️ `auto` 可以，`required` 失效 | ≥ 37,535 tokens（1 MiB 内封顶） | ❌ | 1/2/4/6 全部零失败 | 备用（慢但稳） |
+| **`exta-prod-b/deepseek-v4.1-flash`** | ✅ | ✅ | ≈ 2.3 s | ≈ 49 tok/s | ✅（`required` 被静默降级成 `auto`） | **≥ 1,006,513 tokens**（97.3 万捞针命中） | ✅（8×8 纯色图答「红色」） | 未测 | **主力（思维模型，`reasoning_content` 占输出 64%–99%）** |
+| `deepseek-v4-flash` | ✅ | ✅ | **≈ 0.5 s** | **≈ 27 tok/s** | ✅ | **≥ 745,080 tokens** | ❌ | 1/2/4/6 全部零失败 | 快速备用（思维链字段叫 `reasoning`，不是 `reasoning_content`） |
+| `deepseek-v3` | ✅ | ✅ | ≈ 7.4 s（慢 3 倍） | ≈ 15 tok/s | ⚠️ `auto` 可以，`required` 失效 | 未重测（放宽前 1 MiB 内封顶 37,535） | ❌ | 1/2/4/6 全部零失败 | 备用（慢但稳） |
 | `qwen3-235b-a22b` | ❌ | — | — | — | — | — | — | — | 上游 `429`，**不可用** |
 
 **更详细的测评请看 👉 [docs/model-capabilities.md](docs/model-capabilities.md)**
@@ -376,140 +377,104 @@ docker compose up -d                      # 会新建一个干净的库
 
 | 约束 | 实测值 | 对你的影响 |
 |---|---|---|
-| **请求体上限** | `1,048,576` 字节（1 MiB），超了 nginx 直接 `413` | 折合 17~80 万 token，取决于内容密度 → **详见下一节** |
+| **请求体上限** | 上游已放宽（管理员口径 **30 MB**，实测 5 MB / 94 万 token 通过）；本代理自己也有一道**可热加载**的上限，默认 32 MiB | 现在先撞的是 **~1M token 窗口**，不再是字节 |
 | **输出预算** | 简单问答 ≥ 512，多轮与 agent 单步 **≥ 1024**，工具/推理 **≥ 2048** | `flash` 的思维链占输出 token 的 **68%**，给少了会得到「200 + 空正文」，看着像模型坏了 |
-| **`tool_choice`** | 一律用 **`auto`** | `required` 不可靠：上游把工具调用写成 `content` 里的 `<｜DSML｜invoke …>` 标记，`tool_calls` 却是 `null` |
+| **`tool_choice`** | 一律用 **`auto`** | `required` 不可靠：上游把它静默降级成 `auto`，`tool_calls` 直接是 `null` |
 
-## 长上下文用不满的原因：1 MiB 传输上限 ≠ token 窗口
+## 传输上限 vs token 窗口：现在到底谁在拦你
 
-这是本项目**最容易误解、也最容易误判成「代理有 bug」**的地方，所以单独讲清楚。
+### 2026-11 的变化：学校的 1 MiB 限制已经放开
 
-### 一句话
+历史上本项目写死过「1 MiB 请求体上限」（commit *Nginx 限制1M大小*），因为当时学校 nginx 就是 `client_max_body_size 1m`。
+**现在这两道都放开了**，以下是绕过本代理、直接打上游的实测（走 `/v1/messages` 路由，它没有本地 1 MiB 夹钳）：
 
-> 模型能读 74 万 token，但学校 nginx 只允许**一次请求 1 MiB 字节**。
-> 这两件事用**不同的单位**度量，1 MiB 折合多少 token **取决于你的内容类型** ——
-> 所以「模型窗口 1M tokens」和「传输上限 1 MB」完全不是同一件事，只是数字看起来像。
+| 请求体 | 内容 | `prompt_tokens` | 结果 |
+|---|---|---|---|
+| 1.05 MB | 中文 README 正文 | 324,437 | ✅ 200，10.2 s |
+| 2.07 MB | 同上 | 640,521 | ✅ 200，13.2 s |
+| **3.26 MB** | 同上 | **1,006,513** | ✅ 200，10.1 s |
+| 4.00 MB | 低 token 密度填充 | 753,699 | ✅ 200，19.6 s |
+| **5.00 MB** | 同上 | 942,115 | ✅ 200，30.2 s |
+| 3.53 MB | README 正文（≈107 万 token） | — | ❌ `400: Open WebUI: Server Connection Error`，75.8 s |
+| 4.23 MB | 同上 | — | ❌ 同上，108.2 s |
+
+**注意最后两行不是体积被拒**：同样 4 MB 换低密度内容就通过。它们撞的是 **~1M token 窗口**，
+上游把「超窗」包成了 `400 Server Connection Error`，还命中 `transient_retries` 被重试 3 次 —— 所以耗时 75/108 秒。
+
+> 一句话：**体积不再卡你，卡你的是 token 窗口本身。**
+
+### 四层限制，谁先拦
 
 ```
 客户端每轮的请求体（全部历史 + system + 工具 schema，每轮全量重发，不是增量）
     │
-    ├─ ① nginx  client_max_body_size 1m  →  1,048,576 字节   硬上限，超了立刻 413
-    │                                       （请求根本没到模型）
-    ├─ ② OpenWebUI  RAG_FILE_MAX_SIZE    →  2 MB             上传文件时才检查
-    │                                       （永远轮不到它生效）
-    └─ ③ 模型窗口                         →  ≥ 745,080 tokens 只有前两道没超才受它约束
+    ├─ ① 学校 nginx    client_max_body_size  →  已放宽（口径 30 MB，实测 5 MB 通过）
+    ├─ ② OpenWebUI     RAG_FILE_MAX_SIZE     →  30 MB（只在上传附件时检查）
+    ├─ ③ 本代理        data/limits.json      →  默认 32 MiB，热加载（见下）
+    └─ ④ DeepSeek 模型窗口                   →  实测 ≥ 1,006,513 tokens  ← 现在的唯一瓶颈
 ```
 
-**生效顺序永远是「最紧的那道先拦」**：① > ② > ③，所以实际可用上下文 = `min(① ÷ 每token字节数, ③)`。
+### 两个数字别混
 
-### 两个「1M」的真实关系
-
-| | 数值 | **单位** | 管什么 | 谁在管 | 超了会怎样 |
-|---|---|---|---|---|---|
-| 请求体上限 | **1,048,576** | **字节 byte**（1 MiB = 1024×1024） | 一次 HTTP 请求的 **body 有多大** | 学校 nginx 1.27.4 | 17~33 ms 内返回 `413`（nginx 的 HTML 页），**请求根本没到模型** |
-| 模型窗口 | ≥ **745,080** | **token** | 模型一次能读多少内容 | DeepSeek 模型 | 报错或静默截断 |
-| 上传文件上限 | 2 | MB（应用设置） | 知识库/附件文件多大 | OpenWebUI `RAG_FILE_MAX_SIZE` | 实际**永远轮不到**（见下） |
+| | 数值 | **单位** | 管什么 | 超了会怎样 |
+|---|---|---|---|---|
+| 模型窗口 | **≥ 1,006,513** | **token** | 模型一次能读多少内容 | `400 Server Connection Error`（上游包的）+ 75 s 重试 |
+| 请求体 | 默认 **32 MiB** | **字节 byte** | 一次 HTTP 请求的 body 有多大 | 本代理 1 秒内返回 `413`，并告诉你改哪个文件 |
 
 补充两点常被忽略的：
 
 - **只算 body**，HTTP 头不算；`Content-Length` 与 `Transfer-Encoding: chunked` 都按**总量**计。
-- **是「每次请求」而不是「整个会话」**：agent 每轮都把历史重发一遍，所以会话越长越接近这条线。
+- **是「每次请求」而不是「整个会话」**：agent 每轮都把历史重发一遍，所以会话越长越接近窗口。
 
 ### 字节 ↔ token 的换算不固定
 
-同一个 1 MiB，装多少 token 完全看内容（全部为本项目实测）：
+同样是 1 MB，装多少 token 完全看内容（均为本项目实测）：
 
-| 内容类型 | 每 token 字节数 | 1 MiB 折合 | 依据 |
-|---|---|---|---|
-| 高熵随机 ASCII（`aK#9$mQ…`，测窗口时用） | ≈ 1.3 | **≈ 80 万 tokens** | 974,025 字符 → body 0.95 MiB → `prompt_tokens = 745,080` |
-| 重复数字 | ≈ 3.0 | ≈ 35 万 tokens | 1 MiB body → `prompt_tokens = 349,578` |
-| **代码 / agent 会话** | **≈ 4.0** | **≈ 26 万 tokens** | 7.24 MB / 1624 条消息实测 |
-| 英文散文 | ≈ 5.0 | ≈ 21 万 tokens | 1 字节/字符 ÷ 0.20 token/字符 |
-| **中文** | **≈ 6.1** | **≈ 17 万 tokens** | 3 字节/字符 ÷ 0.49 token/字符 |
+| 内容类型 | 每 token 字节数 | 1 MB 折合 | 1M token 需要 | 依据 |
+|---|---|---|---|---|
+| 高熵随机 ASCII | ≈ 1.3 | ≈ 80 万 tokens | ≈ 1.3 MB | 974,025 字符 → body 0.95 MiB → 745,080 tokens |
+| **中文散文（README/docs）** | **≈ 3.23** | **≈ 32 万 tokens** | **≈ 3.2 MB** | 46,812 B → 14,482 tokens |
+| **Python 代码** | **≈ 3.91** | **≈ 27 万 tokens** | **≈ 3.9 MB** | 50,162 B → 12,840 tokens |
+| 重复填充句 | ≈ 5.43 | ≈ 19 万 tokens | ≈ 5.4 MB | 5.00 MB body → 942,115 tokens |
 
-换句话说：**中文内容到 17 万 token 就撞墙了，而随机串能装 80 万** —— 差 4 倍以上，但都发生在同一个 1 MiB 上。
+所以想跑满 1M 窗口，中文约需 **3.2 MB**、代码约需 **3.9 MB** —— 都在现在的传输能力之内。
 
-### 实测证据（字节级）
+### 调整本代理的上限（热加载，不用重启）
 
-用不存在的 model 名探测，让上游几毫秒内回 `400`，这样每次只测 nginx 那一层：
+数值放在 `data/limits.json`（`data/` 是容器唯一挂载点，宿主机可直接编辑）：
 
-| 请求体大小 | 结果 | 耗时 | 说明 |
-|---|---|---|---|
-| 1,048,000 B | `400` | 128 ms | 通过 nginx（被上游拒：model 不存在）|
-| **1,048,576 B** | **`400`** | 140 ms | **通过 —— 正好卡在上限** |
-| **1,048,577 B** | **`413`** | **17 ms** | **被拒 —— 多 1 字节就死** |
-| 1,100,000 B | `413` | 33 ms | 被拒 |
-
-用真实模型复验同一位置：
-
-```
-body = 1,048,576 B  → 200 ✅  21.6 s  prompt_tokens = 349,578
-body = 1,048,577 B  → 413 ❌   33 ms  Server: nginx/1.27.4
+```json
+{
+  "max_body_bytes": 33554432,
+  "max_tokens_cap": 120000
+}
 ```
 
-### 真实的 agent 会话能撑多大
+三种改法都**即刻生效**（下一次请求就按新值判定）：
 
-拿本项目自身的历史会话（1,624 条消息 / 7.24 MB，其中 `toolResult` 占 **63.4%**）模拟：
-
-| 上下文规模 | 消息数 | 实际请求体 | 结果 |
-|---|---|---|---|
-| 100K tokens | 98 | 503,809 B（0.48 MiB） | ✅ 能发 |
-| 200K tokens | 168 | 918,282 B（0.88 MiB） | ✅ 能发 |
-| **300K tokens** | 206 | **1,299,950 B（1.24 MiB）** | ❌ **413** |
-| 400K tokens | 238 | 1,891,432 B（1.80 MiB） | ❌ 413 |
-| 630K tokens | 282 | 2,655,340 B（2.53 MiB） | ❌ 413 |
-
-**常见误判**：「我上下文才 300 多 K，怎么就 413 了？」
-因为那 300 多 K 是 **token**，不是 KB —— `300,000 × 4 ≈ 1.2 MB`，早就超过 1 MiB 了。
-
-自查公式（对代码/中英混排内容误差很小）：
-
-```
-报错里的字节数 ÷ 4 ≈ 实际 token 数
-1,048,576 ÷ 4 ≈ 262,000 tokens   ← 这条链路能装的上限
-```
-
-### 为什么测评报告能测出 745K tokens
-
-因为**那次用的是最省字节的文本**：随机 ASCII 每个字符基本等于一个 token，1 字节换 1 token，所以 974,025 字符只占 0.95 MiB。
-
-它证明的是「**模型窗口至少 745,080 tokens**」（验证码放最开头、问题放最后，模型准确答出），
-**不**代表日常能塞 74 万 token —— 同样 74 万 token 换成代码内容约需 2.9 MiB，早就 413 了。
-
-### 已验证无效的「绕过」手段
-
-| 尝试 | 结果 | 原因 |
-|---|---|---|
-| 直接发 2.38 MiB | `413` | nginx 拒绝 |
-| `Transfer-Encoding: chunked`（分块发送，实测 2.38 MiB + 正确路径） | `413` | nginx **累加所有分块**的总量，分块不等于减小体积 |
-| `Content-Encoding: gzip`（2.38 MiB → **2.5 KB**） | nginx 放行，但返回 `400 There was an error parsing the body` | **OpenWebUI 不解压请求体**（nginx 的 `gunzip` 只作用于响应） |
-| 换其他路由（`/api/v1/files/`、`/api/v1/retrieval/process`、`/api/v1/auths/signin`） | 全部 `413` | 限制是 **server 级**，不是单个 location |
-| HTTP/2（客户端启用 h2） | `413`，且服务端协商回 **HTTP/1.1** | 该站点未启用 h2；即便启用，`client_max_body_size` 与协议版本无关 |
-
-### 上传文件撞的是同一道阀门
-
-网页端提示「文件大小不应超过 **2 MB**」（来自 OpenWebUI 的 `RAG_FILE_MAX_SIZE`），但实测：
-
-| 文件大小 | 结果 |
+| 方式 | 操作 |
 |---|---|
-| 1,048,000 B（0.99 MiB） | 通过 nginx，到达应用层（`422`：我表单字段没填对）|
-| **1,048,576 B（1.00 MiB）** | **`413` nginx** |
-| 1.5 MB / 2.0 MB / 2.1 MB | `413` nginx |
+| 改文件 | `vim data/limits.json`（按 mtime 自动重读） |
+| 面板 | 系统信息 → 运行时限制 → 保存并立即生效 |
+| 命令行 | `curl -X PUT --noproxy '*' -H "Authorization: Bearer sk-whut-local" -H 'Content-Type: application/json' -d '{"max_body_bytes":33554432}' 127.0.0.1:8787/api/system/limits` |
 
-所以**界面承诺的 2 MB 永远达不到**，实际能传约 **1.00 MB**（1,048,576 减去 multipart 头几百字节）。
-这是一处**配置不一致**：应用层说 2 MB、传输层只给 1 MB。
-
-网页版对话同理 —— 浏览器把完整历史打包进 `POST /api/chat/completions` 的 body，聊得足够久也会 413，只是人打字慢，很难撞到。
+优先级：`data/limits.json` > `config.json` / `WHUT_MAX_BODY_BYTES` > 内置默认（32 MiB）。
+文件写坏了不会打挂服务，会退回默认值；改对后自动恢复。
 
 ### 实践建议
 
 | 场景 | 做法 |
 |---|---|
-| 用 pi / Claude Code / Codex 等 agent | 把模型的 `contextWindow` 设成 **`250000`**（别填 700000），pi 就会在 ~23 万 token 自动压缩，永远进不了死区 |
-| 已经撞上 413 | `/compact` 立刻把历史压成摘要 |
-| 需要读大文件 | 用 `grep` / `sed -n '1,200p'` 分片，**不要** `read` 整个文件（`toolResult` 是最大的体积来源）|
-| 需要长上下文任务 | 换用没有 1 MiB 限制的 provider（本项目支持多 provider 并存）|
-| 想彻底解决 | 请管理员把 `client_max_body_size` 调大（例如 `8m`），并顺手与 `RAG_FILE_MAX_SIZE` 对齐 |
+| 用 pi / Claude Code / Codex 等 agent | 模型的 `contextWindow` 可以填 **`900000`**，但**压缩阈值仍建议留在 20–30 万 token** —— 每轮全量重发的代价是真金白银 |
+| 已经撞上 `400 Server Connection Error` 且耗时很久 | 大概率是超窗而不是网络问题：`/compact` 压历史 |
+| 需要读大文件 | 用 `grep` / `sed -n '1,200p'` 分片，**不要** `read` 整个文件（`toolResult` 是最大体积来源，占历史 63%）|
+| 想更省 | 前缀稳定（system / 工具定义别每轮变）→ 实测缓存命中可达 **60%–83%**，`cached_tokens` 白拿 |
+
+### 历史结论（1 MiB 时代，现已不适用）
+
+学校放宽前，直接发 2.38 MiB 会被 nginx `413`；`Transfer-Encoding: chunked` 也会被累加计数；
+`Content-Encoding: gzip` 能过 nginx 但 OpenWebUI 不解压请求体（`400 There was an error parsing the body`）。
+这些是 2026-10 的记录，**当前上限已放宽，不必再绕**。
 
 ## 配置（`config.json`）
 
@@ -525,12 +490,13 @@ body = 1,048,577 B  → 413 ❌   33 ms  Server: nginx/1.27.4
 | `upstream.disabled_models` | `[]` | 永不列出的模型（学校侧挂了的模型可以写进来） |
 | `upstream.circuit_breaker_threshold` / `_seconds` | `3` / `60` | 连续不可达 → 熔断冷却 |
 | `client_api_key` | `sk-whut-local` | 主 key；置空且无子 key 时不校验 |
-| `max_tokens_cap` | `120000` | 输出上限钳制（实测 131072 通过，略留余量） |
+| `max_tokens_cap` | `120000` | 输出上限钳制的**兜底默认值**；实际生效值看 `data/limits.json`（热加载） |
+| `max_body_bytes` | `33554432`（32 MiB） | 请求体上限的**兜底默认值**；实际生效值看 `data/limits.json`（热加载）。也可用 `WHUT_MAX_BODY_BYTES` 覆盖 |
 | `strip_fields` | `store,metadata,…` | 上游不一定认识的字段 |
 | `keep_alive_ms` | `8000` | 流式静默心跳，0=关闭 |
 | `default_model` | `deepseek-v4-flash` | 请求没带 model 的兜底 |
-| 模型窗口 | `deepseek-v4-flash`：700K 上下文 / 120K 输出 | 来自 [实测报告](docs/model-capabilities.md)：高熵文本下输入 745,080 tokens 仍能召回开头内容，输出 131072 通过 |
-| ⚠️ 请求体硬限制 | **1 MiB** | 每次请求都要把「系统提示 + 全部历史 + 工具定义」整包发出去，字节超 1 MiB 会被学校反代 413。**中文约 20 万 tokens、英文散文也约 20 万**（只有高熵代码类文本能接近 78 万），所以长会话实际可用输入 ≈ 20 万 tokens，而不是 700K |
+| 模型窗口 | `deepseek-v4.1-flash`：实测 ≥ 1,006,513 输入 / 输出钳制 120K | 来自 [实测报告](docs/model-capabilities.md)：高熵文本下输入 745,080 tokens 仍能召回开头内容，输出 131072 通过 |
+| 运行时限制（热加载） | `data/limits.json` | 改文件或点面板「保存并立即生效」，**下一次请求就生效**，不用重启也不用重建镜像。详见上文《调整本代理的上限》 |
 | `repo_url` | 本仓库地址 | 面板右上「GitHub」图标跳转的地址 |
 | `token_refresh.email` | 学号 | 面板认证后自动写入 |
 | `token_refresh.refresh_before_days` | `2` | 剩余小于该值就续期 |
@@ -540,7 +506,7 @@ body = 1,048,577 B  → 413 ❌   33 ms  Server: nginx/1.27.4
 | `access.default_rpm_limit` | `120` | 新 key 默认每分钟上限（0=不限） |
 | `access.default_daily_token_limit` | `0` | 新 key 默认每日 token 配额（0=不限） |
 
-环境变量覆盖：`WHUT_BASE_URL`、`WHUT_TOKEN`、`WHUT_TOKEN_FILE`、`WHUT_EMAIL`、`WHUT_PORT`、`WHUT_HOST`、`WHUT_CLIENT_KEY`、`WHUT_MAX_TOKENS_CAP`、`WHUT_DATA_DIR`。
+环境变量覆盖：`WHUT_BASE_URL`、`WHUT_TOKEN`、`WHUT_TOKEN_FILE`、`WHUT_EMAIL`、`WHUT_PORT`、`WHUT_HOST`、`WHUT_CLIENT_KEY`、`WHUT_MAX_TOKENS_CAP`、`WHUT_MAX_BODY_BYTES`、`WHUT_DATA_DIR`。
 
 ---
 

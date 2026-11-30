@@ -22,7 +22,13 @@
             <div class="k">本地 key</div>
             <div class="v">{{ state.info?.client_api_key }}</div>
             <div class="k">输出上限</div>
-            <div class="v">{{ state.info?.max_tokens_cap }}</div>
+            <div class="v">
+              {{ state.info?.limits?.max_tokens_cap ?? state.info?.max_tokens_cap }}
+            </div>
+            <div class="k">请求体上限</div>
+            <div class="v">
+              {{ formatMb(state.info?.limits?.max_body_bytes) }}
+            </div>
             <div class="k">配置文件</div>
             <div class="v">{{ state.info?.config_path }}</div>
             <div class="k">数据库</div>
@@ -89,6 +95,64 @@
 
     <section class="panel">
       <div class="panel-head">
+        <h2>运行时限制</h2>
+        <span class="hint">热加载 · 保存后立刻生效，不用重启、不用重建镜像</span>
+      </div>
+      <div class="panel-body">
+        <div class="row" style="align-items: flex-end">
+          <div class="field">
+            <label>请求体上限（MB）</label>
+            <div class="row" style="gap: 6px">
+              <input
+                v-model.number="bodyMb"
+                class="input mono"
+                type="number"
+                min="0.001"
+                step="1"
+                style="width: 120px"
+              />
+              <span class="hint-text mono">≈ {{ bodyBytes }}</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>输出上限（tokens）</label>
+            <input
+              v-model.number="tokensCap"
+              class="input mono"
+              type="number"
+              min="16"
+              step="1024"
+              style="width: 140px"
+            />
+          </div>
+          <button class="btn primary" :disabled="saving" @click="saveLimits">
+            {{ saving ? '保存中…' : '保存并立即生效' }}
+          </button>
+          <button class="btn ghost" :disabled="saving || !limitsMeta?.defaults" @click="resetLimits">
+            恢复默认
+          </button>
+        </div>
+
+        <div class="kv" style="grid-template-columns: 96px 1fr; margin-top: 14px">
+          <div class="k">实际文件</div>
+          <div class="v">{{ limitsMeta?.path || state.info?.limits_path }}</div>
+          <div class="k">生效方式</div>
+          <div class="v plain">
+            <span class="ok">热加载</span>
+            <span class="muted"> · 改这个文件或点上面的按钮都用不重启</span>
+          </div>
+        </div>
+
+        <p class="hint-text" style="margin: 12px 0 0">
+          请求体上限只用来兜住失控客户端（整个 body 会被读进内存），
+          <b>真正的墙是上游的 ~1M token 窗口</b>：中文散文约 3.2MB、代码约 3.9MB 就吃满了，
+          再往上调字节数不会让模型多读一个 token。
+        </p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
         <h2>浏览器端 API Key</h2>
         <span class="hint">只是本浏览器调用面板接口时带的凭证</span>
       </div>
@@ -129,8 +193,8 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
-import { getApiKey } from '../api'
+import { computed, onMounted, ref } from 'vue'
+import { api, getApiKey } from '../api'
 import { useSystemStore } from '../stores/system'
 import { useUi } from '../stores/ui'
 
@@ -140,6 +204,64 @@ const key = ref(getApiKey())
 const blockedModels = computed(() =>
   Object.entries(state.info?.model_guard?.blocked || {}).map(([model, seconds]) => ({ model, seconds })),
 )
+
+// ---- 运行时限制（data/limits.json，热加载）
+const bodyMb = ref(null)
+const tokensCap = ref(null)
+const saving = ref(false)
+const limitsMeta = ref(null)
+
+const bodyBytes = computed(() => {
+  const bytes = Math.round(Number(bodyMb.value || 0) * 1024 * 1024)
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  return `${bytes.toLocaleString()} 字节`
+})
+
+function formatMb(bytes) {
+  if (!bytes) return '—'
+  const mb = bytes / 1024 / 1024
+  return mb >= 1 ? `${+mb.toFixed(mb >= 10 ? 0 : 2)} MB` : `${bytes} 字节`
+}
+
+function applyLimits(payload) {
+  if (!payload?.limits) return
+  limitsMeta.value = payload
+  bodyMb.value = +(payload.limits.max_body_bytes / 1024 / 1024).toFixed(3)
+  tokensCap.value = payload.limits.max_tokens_cap
+}
+
+async function loadLimits() {
+  const resp = await api.limits()
+  if (resp.ok) return applyLimits(resp.data)
+  // 接口拿不到时退回 /api/system/info 里带的值（老版本后端）
+  if (state.info?.limits) {
+    applyLimits({ limits: state.info.limits, path: state.info.limits_path })
+  }
+}
+
+async function saveLimits() {
+  const bytes = Math.round(Number(bodyMb.value) * 1024 * 1024)
+  const cap = Math.round(Number(tokensCap.value))
+  if (!Number.isFinite(bytes) || bytes < 1024) return toast('请求体上限至少 1KB', 'error')
+  if (!Number.isFinite(cap) || cap < 16) return toast('输出上限至少 16', 'error')
+
+  saving.value = true
+  const resp = await api.saveLimits({ max_body_bytes: bytes, max_tokens_cap: cap })
+  saving.value = false
+  if (!resp.ok) return toast(resp.error, 'error')
+  applyLimits({ ...resp.data, defaults: limitsMeta.value?.defaults })
+  toast('已生效，无需重启', 'success')
+}
+
+async function resetLimits() {
+  const defaults = limitsMeta.value?.defaults
+  if (!defaults) return toast('默认值不可用', 'error')
+  bodyMb.value = +(defaults.max_body_bytes / 1024 / 1024).toFixed(3)
+  tokensCap.value = defaults.max_tokens_cap
+  return saveLimits()
+}
+
+onMounted(loadLimits)
 
 const commands = [
   { key: '启动', value: '.venv/bin/python -m app' },

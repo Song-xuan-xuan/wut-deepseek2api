@@ -52,6 +52,8 @@ export const api = {
   // 系统
   info: () => request('/api/system/info'),
   health: () => request('/health'),
+  limits: () => request('/api/system/limits'),
+  saveLimits: (body) => request('/api/system/limits', { method: 'PUT', body }),
 
   // 认证
   authStatus: () => request('/api/auth/status'),

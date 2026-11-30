@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from ...core.limits import default_limits, get_limits, limits_file, save_limits
 from ...core.paths import ROOT, shorten_path
 from ...core.settings import Settings
 from ...providers.base import Provider
@@ -180,6 +181,9 @@ def attach(app: FastAPI, settings: Settings, provider: Provider) -> None:
                 "client_api_key": settings.client_api_key,
                 "default_model": settings.default_model,
                 "max_tokens_cap": settings.max_tokens_cap,
+                # 运行时可调（data/limits.json，热加载）
+                "limits": get_limits(),
+                "limits_path": shorten_path(str(limits_file())),
                 "keep_alive_ms": settings.keep_alive_ms,
                 "config_path": shorten_path(settings.config_path),
                 "token_file": shorten_path(settings.upstream.token_file),
@@ -200,6 +204,53 @@ def attach(app: FastAPI, settings: Settings, provider: Provider) -> None:
             },
             "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
+
+    @app.get("/api/system/limits")
+    async def read_limits(request: Request) -> Any:
+        """当前生效的运行时限制（热加载，改文件或 PUT 即刻生效）。"""
+        if not app.state.allowed(request):
+            return JSONResponse({"error": {"message": "需要本地 API key", "code": 401}}, status_code=401)
+        return {
+            "limits": get_limits(),
+            "defaults": default_limits(),
+            "path": shorten_path(str(limits_file())),
+            "hot_reload": True,
+            "bounds": {"max_body_bytes": [1024, 1073741824], "max_tokens_cap": [16, 1000000]},
+        }
+
+    @app.put("/api/system/limits")
+    async def write_limits(request: Request) -> Any:
+        """改运行时限制并立即生效（原子写 data/limits.json，无需重启）。"""
+        if not app.state.allowed(request):
+            return JSONResponse({"error": {"message": "需要本地 API key", "code": 401}}, status_code=401)
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - 非法 JSON 要给可读错误
+            return JSONResponse({"error": {"message": "请求体不是合法 JSON", "code": 400}}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": {"message": "请求体必须是 JSON 对象", "code": 400}}, status_code=400)
+        unknown = [k for k in body if k not in ("max_body_bytes", "max_tokens_cap")]
+        if unknown:
+            return JSONResponse(
+                {"error": {"message": f"未知字段：{', '.join(unknown)}", "code": 400}}, status_code=400
+            )
+        # 类型不合法时直接报错，不要静默忽略（否则用户以为改了、其实没改）
+        for field in ("max_body_bytes", "max_tokens_cap"):
+            if field in body:
+                value = body[field]
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    return JSONResponse(
+                        {"error": {"message": f"{field} 必须是数字", "code": 400}}, status_code=400
+                    )
+        try:
+            applied = save_limits(**body)
+        except OSError as exc:
+            return JSONResponse(
+                {"error": {"message": f"写 {shorten_path(str(limits_file()))} 失败：{exc}", "code": 500}},
+                status_code=500,
+            )
+        req_log(f"limits 更新 -> {applied}")
+        return {"limits": applied, "path": shorten_path(str(limits_file())), "hot_reload": True}
 
     @app.get("/")
     async def index() -> Any:
@@ -227,6 +278,8 @@ def attach(app: FastAPI, settings: Settings, provider: Provider) -> None:
                     "GET  /api/auth/status      认证状态",
                     "GET  /api/access/overview  分发 key / 客户端配置",
                     "GET  /api/usage/overview   用量统计",
+                    "GET  /api/system/limits    运行时限制（热加载，改完即刻生效）",
+                    "PUT  /api/system/limits    改运行时限制（请求体上限 / 输出上限）",
                     "GET  /docs                 OpenAPI 文档",
                     "",
                     f"Auth: Authorization: Bearer {settings.client_api_key or '(未设置)'}",

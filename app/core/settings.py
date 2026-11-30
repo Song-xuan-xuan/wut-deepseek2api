@@ -85,6 +85,8 @@ class Settings:
     default_model: str = ""
     client_api_key: str = "sk-whut-local"
     max_tokens_cap: int = 32_768
+    # 请求体上限（字节）。真正生效值在 data/limits.json，这里只是首次启动的兜底默认
+    max_body_bytes: int = 32 * 1024 * 1024
     strip_fields: list[str] = field(
         default_factory=lambda: ["store", "metadata", "service_tier", "safety_identifier"]
     )
@@ -153,6 +155,8 @@ def load_settings(path: str | None = None) -> Settings:
         merged["client_api_key"] = env["WHUT_CLIENT_KEY"]
     if env.get("WHUT_MAX_TOKENS_CAP"):
         merged["max_tokens_cap"] = int(env["WHUT_MAX_TOKENS_CAP"])
+    if env.get("WHUT_MAX_BODY_BYTES"):
+        merged["max_body_bytes"] = int(env["WHUT_MAX_BODY_BYTES"])
     if env.get("WHUT_REPO_URL"):
         merged["repo_url"] = env["WHUT_REPO_URL"]
     if env.get("WHUT_DISABLED_MODELS"):

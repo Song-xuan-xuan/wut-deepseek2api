@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ...core.limits import max_tokens_cap
 from ...core.settings import Settings
 
 _MAX_TOKEN_FIELDS = ("max_completion_tokens", "max_output_tokens")
@@ -27,11 +28,12 @@ def sanitize_chat_request(body: dict[str, Any], settings: Settings) -> tuple[dic
             else:
                 out.pop(field, None)
 
-    # 2. 钳制输出上限
+    # 2. 钳制输出上限（data/limits.json 可热调；文件没有这个键时退回 config.json 的值）
     max_tokens = out.get("max_tokens")
-    if settings.max_tokens_cap and isinstance(max_tokens, int) and max_tokens > settings.max_tokens_cap:
-        notes.append(f"max_tokens {max_tokens}->{settings.max_tokens_cap}")
-        out["max_tokens"] = settings.max_tokens_cap
+    cap = max_tokens_cap() or settings.max_tokens_cap
+    if cap and isinstance(max_tokens, int) and max_tokens > cap:
+        notes.append(f"max_tokens {max_tokens}->{cap}")
+        out["max_tokens"] = cap
 
     # 3. 剔除上游不一定认识的字段
     for field in settings.strip_fields:

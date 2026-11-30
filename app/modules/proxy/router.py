@@ -9,7 +9,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from ...core.limits import limits_file, max_body_bytes
 from ...core.logging import log, noop
+from ...core.paths import shorten_path
 from ...core.settings import Settings
 from ...providers.base import Provider, ProviderError
 from ..shared import error_response
@@ -22,7 +24,9 @@ from .transform import (
     to_openai_model_list,
 )
 
-MAX_BODY_BYTES = 1024 * 1024  # 学校反代在 ~1MB 请求体处返回 413，提前拦下并说明原因
+# 请求体上限是运行时可调的（data/limits.json，改完下一次请求就生效）。
+# 原来写死 1MiB 是因为学校 nginx 在 1MB 处 413；现在上游实测 5MB / 94 万 token 仍可用，
+# 真正的墙是 ~1M token 窗口，所以这里只兜住失控客户端，不再拦正常请求。
 MODEL_CACHE_TTL = 60.0
 
 
@@ -78,10 +82,12 @@ def attach(
     async def chat(request: Request, _: None = Depends(require_key)):
         started = time.time()
         raw = await request.body()
-        if len(raw) > MAX_BODY_BYTES:
+        limit = max_body_bytes()
+        if len(raw) > limit:
             return error_response(
-                f"请求体 {len(raw)} 字节，超过上限 {MAX_BODY_BYTES} 字节"
-                "（学校反向代理在约 1MB 处会返回 413，建议裁剪历史消息后再试）",
+                f"请求体 {len(raw)} 字节，超过上限 {limit} 字节"
+                f"（本地上限，可改 {shorten_path(str(limits_file()))} 里的 max_body_bytes，"
+                "改完即刻生效无需重启；真正的墙是上游 ~1M token 窗口）",
                 413,
             )
         try:

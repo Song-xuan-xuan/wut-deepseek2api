@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import __version__
+from .core import limits
 from .core.db import Database
 from .core.logging import log, noop
 from .core.model_guard import ModelGuard
@@ -47,6 +48,12 @@ def create_app(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
+    # 运行时限制热加载：data/limits.json > config.json/环境变量 > 内置默认。
+    # 文件不存在时写入一份，方便直接编辑（改完下一次请求生效，不用重启/重建）。
+    limits.bootstrap(
+        max_body_bytes=getattr(settings, "max_body_bytes", None),
+        max_tokens_cap=settings.max_tokens_cap,
+    )
     provider = build_provider(settings, transport=transport)
     db = Database(settings.usage.db_path, enabled=settings.usage.enabled)
     store = UsageStore(db, settings.usage)

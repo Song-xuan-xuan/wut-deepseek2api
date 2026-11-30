@@ -52,5 +52,6 @@
     "expose_network": true
   },
   "repo_url": "https://github.com/Song-xuan-xuan/wut-deepseek2api",
-  "health_cache_seconds": 30
+  "health_cache_seconds": 30,
+  "max_body_bytes": 33554432
 }
