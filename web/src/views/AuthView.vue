@@ -30,7 +30,7 @@
               <input
                 v-model="email"
                 class="input mono grow"
-                placeholder="例如 1023005562"
+                placeholder="例如 2023001234"
                 @keyup.enter="login"
               />
               <button class="btn primary" :disabled="busy || !email" @click="login">

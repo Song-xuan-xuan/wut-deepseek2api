@@ -538,6 +538,46 @@ wut-deepseek2api/
 └── LICENSE
 ```
 
+## 隐私与凭证（重要）
+
+这个项目的价值在于「用自己的账号换 token」，所以**凭证和学习身份信息永远不进仓库**。仓库是公开的，一旦提交就收不回来了。
+
+### 哪些文件绝不能提交
+
+| 文件 / 目录 | 里面是什么 | 保护方式 |
+|---|---|---|
+| `config.json` | 学号、`client_api_key`、订阅模型 | 已在 `.gitignore` |
+| `.env` | `WHUT_EMAIL` / `WHUT_TOKEN` | 已在 `.gitignore` |
+| `data/token` | 学校 JWT（7 天有效，可直接冒用你的额度） | `data/` 整个目录已忽略 |
+| `data/usage.db` | 全部请求记录 + 子 key 明文 + 认证历史 | 同上 |
+| `data/credentials.json` | 自动续期用的学号 | 同上 |
+
+模板文件（`.env.example`、`config.example.json`）里只放**占位值**（`1023xxxxxx`、`2023001234`），不要填真号。
+
+### 提交前自查
+
+```bash
+# 已跟踪文件里有没有真学号 / JWT / 密钥
+git grep -nE "WHUT_EMAIL=[0-9]{8,}|eyJ[A-Za-z0-9_-]{20,}"
+```
+
+CI 也会跑同样的检查（`.github/workflows/privacy.yml`），命中就 fail。
+
+### 运行时也要注意
+
+- **默认只监听 `127.0.0.1`**，这是安全基线。改成 `0.0.0.0` 或做隧道（Cloudflare / ngrok）时，必须同时设置 `client_api_key`，否则局域网里任何人都能刷你的额度。
+- **`/health` 不做鉴权**（Docker healthcheck 要能直接打），它会带出模型列表、token 剩余天数。**非本机来源会自动脱敏**学号和姓名（`102****562`），本机访问才返回完整信息。
+- 面板接口（`/api/system/*`、`/api/usage/*`）对**本机来源免鉴权**，远程必须带 key。
+- 子 key 能单独限速、限额、吊销——给手机 / 平板发子 key，别甩主 key。
+
+### 历史提交
+
+`git` 的历史会保留每一次提交的内容，**删掉文件不等于删掉历史**。如果曾经误提交过凭证：
+
+1. **先换掉**：学校重新认证拿新 token；改 `client_api_key`；给所有子 key 换新（面板「换 key」）。
+2. 再清理历史：`git filter-repo --path config.json --invert-paths`，然后 `git push --force`。
+   注意 GitHub 的 commit 视图、fork、以及别人本地克隆里可能仍有旧内容，**force push 不能保证彻底清除**，所以第 1 步才是关键。
+
 ## 免责声明
 
 - 这是一个**个人学习项目**，用于学习 HTTP 代理、流式传输与协议转换。

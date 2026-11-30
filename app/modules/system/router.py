@@ -18,6 +18,32 @@ from ...providers.base import Provider
 DIST = ROOT / "web" / "dist"
 
 
+def mask_email(value: Any) -> str:
+    """把学号 / 邮箱打码，用于非本机来源的 /health。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "@" in text:
+        name, _, domain = text.partition("@")
+        keep = name[:2]
+        return f"{keep}{'*' * max(1, len(name) - len(keep))}@{domain}"
+    if len(text) <= 4:
+        return "*" * len(text)
+    return f"{text[:3]}{'*' * max(3, len(text) - 6)}{text[-3:]}"
+
+
+def _redacted(payload: dict[str, Any]) -> dict[str, Any]:
+    """非本机来源：去掉身份信息，保留健康检查需要的字段。"""
+    out = {**payload, "redacted": True}
+    user = payload.get("user")
+    if isinstance(user, dict):
+        out["user"] = {"email": mask_email(user.get("email")), "role": user.get("role")}
+    refresh = payload.get("token_refresh")
+    if isinstance(refresh, dict) and refresh.get("email"):
+        out["token_refresh"] = {**refresh, "email": mask_email(refresh["email"])}
+    return out
+
+
 def attach(app: FastAPI, settings: Settings, provider: Provider) -> None:
     store = app.state.store
     auth = app.state.auth
@@ -142,15 +168,21 @@ def attach(app: FastAPI, settings: Settings, provider: Provider) -> None:
         return result
 
     @app.get("/health")
-    async def health() -> JSONResponse:
+    async def health(request: Request) -> JSONResponse:
         """健康检查：JSON，不消耗 token、不碰对话接口。
 
         内部只做三件事（都带 30 秒缓存，可用 health_cache_seconds 调）：
         `GET /api/config`（版本）、`GET /api/v1/auths/`（你的凭证是否有效）、
         `GET /api/models`（模型列表）。Docker healthcheck 和面板轮询都打它。
+
+        注意：这个接口**不做鉴权**（healthcheck 要能直接打）。
+        所以非本机来源会把学号/姓名脱敏，避免 `listen.host=0.0.0.0`
+        或反代到公网时把身份信息一并吐给陌生人。
         """
         payload = await probe_snapshot()
         payload = {**payload, "token": provider.token_status()}
+        if not app.state.allowed(request):
+            payload = _redacted(payload)
         return JSONResponse(payload, status_code=200 if payload["status"] == "ok" else 503)
 
     @app.get("/api/system/info")

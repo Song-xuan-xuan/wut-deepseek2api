@@ -56,7 +56,7 @@ cp .env.example .env
 ```
 
 ```dotenv
-WHUT_EMAIL=1023005562
+WHUT_EMAIL=2023xxxxxx
 ```
 
 > 学校这套 OpenWebUI 的 `signin` 只校验学号存在、**不校验密码**，所以给学号就能换到 token，7 天有效、到期自动续。
@@ -98,7 +98,7 @@ whut-2api  →  http://0.0.0.0:8787/v1
   凭证     data/token
   用量库   data/usage.db
   本地 key sk-whut-local
-  学号     1023005562（自动续期开）
+  学号     2023001234（自动续期开）
   token    7.0 天后过期
 ```
 

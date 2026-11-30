@@ -1,0 +1,47 @@
+name: privacy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 禁止提交真实凭证 / 学号
+        run: |
+          set -e
+          fail=0
+
+          # 1) .env 里的学号必须是占位值（例如 1023xxxxxx / 2023001234），不能是真实号
+          if git grep -nE 'WHUT_EMAIL=[0-9]{8,}' -- '*.md' '*.example' '*.yml' '*.yaml'; then
+            echo "::error::发现疑似真实学号（WHUT_EMAIL=数字），请改成占位值"
+            fail=1
+          fi
+
+          # 2) 任何 JWT
+          if git grep -nE 'eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}'; then
+            echo "::error::发现疑似 JWT（学校 token），绝不能提交"
+            fail=1
+          fi
+
+          # 3) 常见 API key 形态（本项目自己的 sk-whut-local 很短，不会命中）
+          if git grep -nE '(sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,}|ah-[a-f0-9]{40,})'; then
+            echo "::error::发现疑似 API key"
+            fail=1
+          fi
+
+          # 4) 凭证文件不该被跟踪
+          for f in config.json .env data/token data/usage.db data/credentials.json; do
+            if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+              echo "::error::$f 不应被 git 跟踪"
+              fail=1
+            fi
+          done
+
+          [ "$fail" -eq 0 ] && echo "✅ 隐私检查通过"
+          exit $fail
